@@ -17,112 +17,165 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path output | Out-Null
 
-      - name: Download Windows 10 22H2 Original ISO
+      - name: Install Aria2 and 7-Zip
+        shell: powershell
+        run: |
+          choco install aria2 7zip -y --no-progress
+
+          $aria = Get-Command aria2c.exe -ErrorAction SilentlyContinue
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+
+          if (!$aria) {
+            throw "Aria2 não encontrado."
+          }
+
+          if (!(Test-Path $seven)) {
+            throw "7-Zip não encontrado."
+          }
+
+          Write-Host "Aria2 e 7-Zip prontos."
+
+      - name: Download Original Microsoft ISO - High Speed
         shell: powershell
         env:
           ISO_URL: "https://software.download.prss.microsoft.com/dbazure/Win10_22H2_BrazilianPortuguese_x64v1.iso?t=35b7dda1-80e3-4b4a-b5ef-51a02ab86a4f&P1=1796391089&P2=602&P3=2&P4=LxbfGepFCBacRUM3Qo0vzapMs4JIKtQ6MS6IoixUTx6FCsRXHbq269iUVMEWTkij%2fqgof15fgpgAdWsYWBrf3OS70tqf9hPt42EiDCzijVtpLSUfEKpvy%2bWLdOn75pTG2Fy%2fV2gTyqoHsxwqfztJLoHp6dlvetmOEhlPN5%2fxpPU95VHH0ZusjspOw9JaDyvsezeUtcWF7XmMqzR%2foSDBHuO3p88Kp%2f59JPZgQFuwtVS2v4NmMWkjrxwmZWxlIXt1RLhu80o25m2Xj%2f9zJ1rmVbNDUqT96OwIIdSy3dYkUQiZ4WQSPlzGJMrW6ZbcgizL8VQ7LD5hVw7rnITwHPzz3w%3d%3d"
         run: |
-          $iso = "output\Win10_22H2_Consumer_PT-BR_x64.iso"
+          $isoName = "Win10_22H2_BrazilianPortuguese_x64v1.iso"
+          $isoPath = "output\$isoName"
 
-          curl.exe -L `
-            --fail `
-            --retry 10 `
-            --retry-all-errors `
-            --retry-delay 15 `
-            --retry-max-time 1800 `
-            --connect-timeout 60 `
-            --max-time 0 `
-            --continue-at - `
-            -o $iso `
+          aria2c.exe `
+            --dir=output `
+            --out="$isoName" `
+            --split=16 `
+            --max-connection-per-server=16 `
+            --min-split-size=1M `
+            --file-allocation=none `
+            --continue=true `
+            --allow-overwrite=true `
+            --auto-file-renaming=false `
+            --max-tries=10 `
+            --retry-wait=5 `
+            --connect-timeout=60 `
+            --timeout=120 `
+            --max-overall-download-limit=0 `
+            --summary-interval=30 `
+            --console-log-level=notice `
             "$env:ISO_URL"
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Falha no download da ISO. Código: $LASTEXITCODE"
+            throw "Falha no download. Código: $LASTEXITCODE"
           }
 
-          if (!(Test-Path $iso)) {
-            throw "ISO não encontrada."
+          if (!(Test-Path $isoPath)) {
+            throw "ISO original não encontrada."
           }
 
-          if ((Get-Item $iso).Length -lt 1000000000) {
+          if ((Get-Item $isoPath).Length -lt 1000000000) {
             throw "ISO incompleta ou inválida."
           }
 
-          Write-Host "Download concluído com sucesso!"
-          Get-Item $iso | Select-Object Name, Length
+          Write-Host "DOWNLOAD CONCLUÍDO!"
+          Get-Item $isoPath | Select-Object Name, Length
 
-      - name: Install and verify 7-Zip
+      - name: Compress Original ISO into Split 7Z
         shell: powershell
         run: |
-          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          $isoName = "Win10_22H2_BrazilianPortuguese_x64v1.iso"
+          $archive = "Win10_22H2_BrazilianPortuguese_x64v1.iso.7z"
 
-          if (!(Test-Path $sevenZip)) {
-            choco install 7zip -y --no-progress
+          Push-Location output
+
+          try {
+            & $seven a `
+              -t7z `
+              -mx=0 `
+              -v1900m `
+              $archive `
+              $isoName
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Erro na compactação."
+            }
           }
-
-          if (!(Test-Path $sevenZip)) {
-            throw "7-Zip não encontrado."
-          }
-
-      - name: Compress ISO into split 7Z archives
-        shell: powershell
-        run: |
-          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
-          $iso = "output\Win10_22H2_Consumer_PT-BR_x64.iso"
-          $archive = "output\Win10_22H2_Consumer_PT-BR_x64.7z"
-
-          & $sevenZip a -t7z -mx=0 -v1900m $archive $iso
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Erro na compactação."
+          finally {
+            Pop-Location
           }
 
           Write-Host "Compactação concluída!"
-
-          & $sevenZip t "output\Win10_22H2_Consumer_PT-BR_x64.7z.001"
-
-          if ($LASTEXITCODE -ne 0) {
-            throw "Falha na verificação do arquivo 7Z."
-          }
-
-          Remove-Item $iso -Force
-
           Get-ChildItem output
 
-      - name: Generate SHA256 checksums
+      - name: Test Split 7Z Archive
         shell: powershell
         run: |
-          $checksumFile = "output\SHA256SUMS.txt"
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          $first = "output\Win10_22H2_BrazilianPortuguese_x64v1.iso.7z.001"
 
-          Get-ChildItem output -Filter "*.7z*" | ForEach-Object {
-            $hash = Get-FileHash $_.FullName -Algorithm SHA256
-            "$($hash.Hash)  $($_.Name)" |
-              Out-File $checksumFile -Append -Encoding ascii
+          if (!(Test-Path $first)) {
+            throw "Primeiro volume não encontrado."
           }
 
-      - name: Upload GitHub Release
+          & $seven t $first
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha no teste do arquivo compactado."
+          }
+
+          Write-Host "TESTE 7Z APROVADO!"
+
+      - name: Remove Temporary ISO
+        shell: powershell
+        run: |
+          Remove-Item `
+            "output\Win10_22H2_BrazilianPortuguese_x64v1.iso" `
+            -Force
+
+          Write-Host "ISO temporária removida após compactação e teste."
+
+      - name: Generate SHA256 Checksums
+        shell: powershell
+        run: |
+          $checksum = "output\SHA256SUMS.txt"
+
+          Remove-Item $checksum -Force -ErrorAction SilentlyContinue
+
+          Get-ChildItem output -Filter "*.7z.*" |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = Get-FileHash $_.FullName -Algorithm SHA256
+
+              "$($hash.Hash)  $($_.Name)" |
+                Out-File $checksum -Append -Encoding ascii
+            }
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: win10-22h2-consumer-ptbr
-          name: Windows 10 22H2 Consumer PT-BR x64 Original
+          name: Windows 10 22H2 Consumer PT-BR x64 Original Microsoft
           body: |
-            Windows 10 22H2 Consumer Original Microsoft
+            WINDOWS 10 22H2 CONSUMER ORIGINAL
 
-            Arquitetura: x64
-            Idioma: Português Brasileiro
             Origem: Microsoft
-            Formato: 7-Zip dividido em partes
-            Tamanho por parte: 1900 MB
-            Compressão: Store (sem recompressão)
+            Arquitetura: x64
+            Idioma: Brazilian Portuguese
+            ISO original: Win10_22H2_BrazilianPortuguese_x64v1.iso
+
+            Compactação: 7-Zip Store (sem recompressão)
+            Volumes: 1900 MB
             Integridade: SHA256
 
-            EXTRAÇÃO:
-            Manter todas as partes na mesma pasta.
-            Abrir o arquivo .7z.001 com 7-Zip.
+            IMPORTANTE:
+            Todos os volumes devem permanecer na mesma pasta.
+            Para extrair, abra o arquivo .7z.001 com 7-Zip.
+            O nome original da ISO foi preservado dentro do arquivo.
+
           files: |
-            output/*.7z*
+            output/*.7z.*
             output/SHA256SUMS.txt
+
           fail_on_unmatched_files: true
           overwrite_files: true
+
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
