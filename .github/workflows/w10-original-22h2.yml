@@ -1,4 +1,5 @@
-name: Windows 10 22H2 Consumer PT-BR Original Microsoft
+
+name: Windows 10 22H2 Consumer PT-BR Original
 
 on:
   workflow_dispatch:
@@ -23,19 +24,34 @@ jobs:
         run: |
           $iso = "output\Win10_22H2_Consumer_PT-BR_x64.iso"
 
-          Invoke-WebRequest `
-            -Uri $env:ISO_URL `
-            -OutFile $iso `
-            -MaximumRedirection 10
+          curl.exe -L `
+            --fail `
+            --retry 10 `
+            --retry-all-errors `
+            --retry-delay 15 `
+            --retry-max-time 1800 `
+            --connect-timeout 60 `
+            --max-time 0 `
+            --continue-at - `
+            -o $iso `
+            "$env:ISO_URL"
 
-          if (!(Test-Path $iso) -or (Get-Item $iso).Length -lt 1000000000) {
-            throw "Download da ISO falhou ou arquivo incompleto."
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha no download da ISO. Código: $LASTEXITCODE"
           }
 
-          Write-Host "ISO baixada com sucesso."
+          if (!(Test-Path $iso)) {
+            throw "ISO não encontrada."
+          }
+
+          if ((Get-Item $iso).Length -lt 1000000000) {
+            throw "ISO incompleta ou inválida."
+          }
+
+          Write-Host "Download concluído com sucesso!"
           Get-Item $iso | Select-Object Name, Length
 
-      - name: Verify 7-Zip
+      - name: Install and verify 7-Zip
         shell: powershell
         run: |
           $sevenZip = "C:\Program Files\7-Zip\7z.exe"
@@ -55,29 +71,33 @@ jobs:
           $iso = "output\Win10_22H2_Consumer_PT-BR_x64.iso"
           $archive = "output\Win10_22H2_Consumer_PT-BR_x64.7z"
 
-          & $sevenZip a `
-            -t7z `
-            -mx=0 `
-            -v1900m `
-            $archive `
-            $iso
+          & $sevenZip a -t7z -mx=0 -v1900m $archive $iso
 
           if ($LASTEXITCODE -ne 0) {
-            throw "Erro durante a compactação."
+            throw "Erro na compactação."
+          }
+
+          Write-Host "Compactação concluída!"
+
+          & $sevenZip t "output\Win10_22H2_Consumer_PT-BR_x64.7z.001"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Falha na verificação do arquivo 7Z."
           }
 
           Remove-Item $iso -Force
 
-          Write-Host "Compactação concluída."
           Get-ChildItem output
 
       - name: Generate SHA256 checksums
         shell: powershell
         run: |
+          $checksumFile = "output\SHA256SUMS.txt"
+
           Get-ChildItem output -Filter "*.7z*" | ForEach-Object {
             $hash = Get-FileHash $_.FullName -Algorithm SHA256
             "$($hash.Hash)  $($_.Name)" |
-              Out-File "output\SHA256SUMS.txt" -Append -Encoding ascii
+              Out-File $checksumFile -Append -Encoding ascii
           }
 
       - name: Upload GitHub Release
@@ -86,16 +106,19 @@ jobs:
           tag_name: win10-22h2-consumer-ptbr
           name: Windows 10 22H2 Consumer PT-BR x64 Original
           body: |
-            Windows 10 22H2 Consumer
+            Windows 10 22H2 Consumer Original Microsoft
+
             Arquitetura: x64
             Idioma: Português Brasileiro
-            Origem: Download oficial Microsoft
-            Formato: 7-Zip dividido em volumes de 1900 MB
+            Origem: Microsoft
+            Formato: 7-Zip dividido em partes
+            Tamanho por parte: 1900 MB
             Compressão: Store (sem recompressão)
             Integridade: SHA256
 
-            Para extrair, mantenha todas as partes na mesma pasta
-            e abra o arquivo .7z.001 utilizando o 7-Zip.
+            EXTRAÇÃO:
+            Manter todas as partes na mesma pasta.
+            Abrir o arquivo .7z.001 com 7-Zip.
           files: |
             output/*.7z*
             output/SHA256SUMS.txt
